@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ISM Band Monitor</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #000000; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2;
+  /* Grid lines drawn over the waterfall keep the dark-mode
+   * colour in both modes: the waterfall background is the
+   * palette, not the page, so a light-mode pale line vanishes. */
+  --wf-grid: #303030; --border: rgba(11,11,11,.10);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --bad: #dc3c3d;
+  --ramp0: #ffffff; --ramp1: #cce3fd; --ramp2: #338ced; --ramp3: #0e3d7e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #ffffff; --ink2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888;
+    --ramp0: #191919; --ramp1: #0e3d7e; --ramp2: #338ced; --ramp3: #cce3fd;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px; background: var(--page); color: var(--ink);
+       font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 13px; margin: 0 0 4px; }
+header { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin-bottom: 10px; }
+#status { color: var(--ink2); font-variant-numeric: tabular-nums; }
+.badge { border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; }
+.badge.warn { border-color: var(--bad); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin-bottom: 10px; }
+button, select, a.button { font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; cursor: pointer; text-decoration: none; }
+section { background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+          padding: 10px 12px; margin-bottom: 10px; }
+canvas { display: block; width: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink2); margin-bottom: 4px; }
+.key { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 5px; }
+.note { color: var(--ink2); margin: 4px 0 0; }
+#tip { position: fixed; pointer-events: none; display: none; background: var(--surface); color: var(--ink);
+       border: 1px solid var(--axis); border-radius: 6px; padding: 5px 8px; white-space: pre;
+       font-variant-numeric: tabular-nums; z-index: 2; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+/* Operable but looks disabled while another operator holds command:
+ * touching it asks before taking command over. */
+.noCommand { opacity: .55; filter: grayscale(.7); }
+.loggerCommand { opacity: .85; }
+td, th { padding: 2px 14px 2px 0; text-align: right; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ISM Band Monitor</h1>
+  <span id="badge"></span>
+  <span id="status">connecting…</span>
+</header>
+<div class="controls">
+  <label>帯域 <select id="band">
+    <option value="2g4">Wi-Fi 2.4GHz</option>
+    <option value="dect">DECT 1.9GHz</option>
+    <option value="lte_b40">LTE B40 2.3GHz</option>
+    <option value="lte_b41">LTE B41 2.5GHz</option>
+    <option value="lte_b1">LTE B1 DL 2.1GHz</option>
+    <option value="lte_b1_ul">LTE B1 UL 1.95GHz</option>
+    <option value="lte_b3">LTE B3 DL 1.8GHz</option>
+    <option value="lte_b3_ul">LTE B3 UL 1.75GHz</option>
+    <option value="lte_b8">LTE B8 DL 900MHz</option>
+    <option value="lte_b8_ul">LTE B8 UL 900MHz</option>
+    <option value="lte_b42">LTE B42 3.5GHz</option>
+    <option value="5g">Wi-Fi 5GHz</option>
+  </select></label>
+  <span class="note" id="bandNote"></span>
+  <span class="note" id="controlNote"></span>
+  <button id="takeControl" hidden>指揮権を取る</button>
+  <button id="releaseControl" hidden>Loggerへ返還</button>
+  <button id="openMarkers">マーカー設定</button>
+  <a class="button" href="/wall.html">全帯域ウォーターフォール</a>
+  <a class="button" href="/history.html">連続記録</a>
+  <button id="openClientConfig">表示設定</button>
+  <span class="note" id="cfgApplied"></span>
+  <span class="note" id="backfillNote"></span>
+  <dialog id="markerDialog" style="width:min(540px,92vw)">
+    <h3 style="margin:0 0 8px">周波数マーカー</h3>
+    <p class="note" style="margin:0 0 8px">チェックで表示/非表示、↑↓で優先度 (上が手前)。
+      ON/OFFと並びはこのブラウザだけの設定。定義はサーバー共有で、
+      特定用途向けに初期OFF ("enabled": false) のグループも追加できる。</p>
+    <div id="markerList"></div>
+    <details style="margin-top:10px"><summary>定義JSONを編集 (全グループ)</summary>
+      <textarea id="markerJson" rows="14" spellcheck="false"
+        style="width:100%;font-family:ui-monospace,monospace;font-size:12px"></textarea>
+      <button id="saveMarkers">定義を保存</button>
+      <span class="note" id="markerNote"></span>
+      <p class="note">{"groups":[{"name":"…","enabled":true,"elements":[…]}]}。
+        要素: {"type":"channels","band":"2g4"|"dect"|"*"等,"select":[1,6,11]|"all"} /
+        {"type":"bracket","lo":MHz,"hi":MHz,"label":"…"} /
+        {"type":"tick","mhz":MHz,"label":"…"} /
+        {"type":"ticks","items":[{"mhz":…,"label":"…"}]}。
+        colorは "#rrggbb" か s1/s2/s3/ink2。</p>
+    </details>
+    <div style="text-align:right;margin-top:10px">
+      <button id="closeMarkers">閉じる</button></div>
+  </dialog>
+  <label>しきい値 ノイズフロア+<output id="marginOut">8</output> dB
+    <input id="margin" type="range" min="3" max="30" step="1" value="8"></label>
+  <label>集計窓
+    <select id="window">
+      <option value="5">5秒</option><option value="30" selected>30秒</option>
+      <option value="120">2分</option><option value="600">10分</option>
+    </select></label>
+  <label>ゲイン <input id="auto" type="checkbox">AGC
+    <input id="gain" type="range" min="0" max="127" step="1"> <output id="gainOut"></output></label>
+  <label><input id="normalizeGain" type="checkbox" checked>ゲイン表示補正</label>
+  <label><input id="compositeGain" type="checkbox" checked>ゲイン合成表示</label>
+  <button id="pause">一時停止</button>
+  <button id="reset">統計リセット</button>
+  <button id="exportCsv">CSV</button>
+</div>
+
+<section>
+  <h2>スペクトラム (dBFS, 未校正)</h2>
+  <div class="legend">
+    <span><i class="key" style="background:var(--s1)"></i>直近</span>
+    <span><i class="key" style="background:var(--s2)"></i>平均</span>
+    <span><i class="key" style="background:var(--s3)"></i>最大保持 (60秒保持→1dB/秒減衰)</span>
+    <span><i class="key" style="background:var(--ink2)"></i>しきい値</span>
+  </div>
+  <canvas id="spectrum" height="200"></canvas>
+</section>
+<section>
+  <h2>周波数ごとの占有率 (%)</h2>
+  <div class="legend">
+    <span><i class="key" style="background:hsl(14 88% 50%)"></i>上昇 (5秒前比)</span>
+    <span><i class="key" style="background:hsl(210 88% 50%)"></i>下降</span>
+    <span><i class="key" style="background:var(--ink2)"></i>横ばい</span>
+    <span>色の濃さは変化量 (±2ポイントで最大)</span>
+  </div>
+  <canvas id="occupancy" height="130"></canvas>
+</section>
+<section>
+  <h2>ウォーターフォール (上が新しい)</h2>
+  <div class="controls">
+    <label>表示 <select id="wfMode">
+      <option value="level">振幅 (フロアからのdB)</option>
+      <option value="diff">色相=振幅 × 輝度=Δt微分</option>
+      <option value="diffhue">輝度=振幅 × 色相=Δt微分</option>
+    </select></label>
+    <button id="openPalette">パレット</button>
+    <button id="openRange">範囲 (この帯域)</button>
+    <span class="note" id="wfNote">色がフロアからのdB (表示範囲は左の色スケール、「パレット」でGlobal、「範囲」でこの帯域だけ上書き)。</span>
+  </div>
+  <canvas id="waterfall" height="220"></canvas>
+</section>
+<div id="tip"></div>
+
+<script src="/client-config.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const L = 46, R = 8, WF_ROWS = 220;
+let data = null, paused = false, hover = null, wfImage = null,
+    wfGeom = "", wfRenderKey = "", wfHist = [];
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function setup(canvas) {
+  const h = +(canvas.dataset.h || (canvas.dataset.h = canvas.getAttribute("height")));
+  const w = canvas.clientWidth, dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    canvas.style.height = h + "px";
+  }
+  const g = canvas.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  g.font = "11px system-ui, sans-serif"; g.lineWidth = 1;
+  return { g, w, h };
+}
+
+const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+function ramp() {
+  const custom = typeof ClientConfig !== "undefined"
+    && ClientConfig.paletteStops();
+  if (custom) return ClientConfig.rampFromStops(custom);
+  const stops = [0, 1, 2, 3].map(i => hex(css("--ramp" + i)));
+  return v => {
+    const x = Math.max(0, Math.min(1, v)) * 3, i = Math.min(2, Math.floor(x)), f = x - i;
+    return stops[i].map((c, k) => Math.round(c + (stops[i + 1][k] - c) * f));
+  };
+}
+
+// Shared frequency axis: every frequency chart uses the same left/right margins.
+function freqAxis(g, w, plotH, freqs, overWaterfall) {
+  const f = freqs || data.freqs, step = f[1] - f[0], lo = f[0] - step / 2, hi = f[f.length - 1] + step / 2;
+  const x = mhz => L + (mhz - lo) / (hi - lo) * (w - L - R);
+  // Automatic tick spacing: pick the finest round interval whose
+  // labels fit without overlapping at this panel width, then put
+  // unlabelled minor grid lines between the labelled majors.
+  // (Keep in sync with the copy in the other page.)
+  const span = hi - lo, plotW = w - L - R;
+  const candidates = [0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500];
+  const px = tick => tick / span * plotW;
+  const tick = candidates.find(t => px(t) >= 48) ?? 500;
+  const minor = candidates.find(t =>
+    t < tick && Number.isInteger(tick / t) && tick / t <= 5 && px(t) >= 10);
+  g.fillStyle = css("--ink"); g.textAlign = "center";
+  const grid = css(overWaterfall ? "--wf-grid" : "--grid");
+  if (minor) {
+    g.strokeStyle = grid; g.globalAlpha = 0.55;
+    for (let m = Math.ceil(lo / minor) * minor; m <= hi; m += minor) {
+      if (Math.abs(m / tick - Math.round(m / tick)) < 1e-9) continue;
+      g.beginPath(); g.moveTo(x(m), 0); g.lineTo(x(m), plotH); g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+  g.strokeStyle = grid;
+  for (let m = Math.ceil(lo / tick) * tick; m <= hi; m += tick) {
+    g.beginPath(); g.moveTo(x(m), 0); g.lineTo(x(m), plotH); g.stroke();
+    const label = tick < 1 ? m.toFixed(1) : String(Math.round(m));
+    g.fillText(label, Math.min(Math.max(x(m), L + 14), w - R - 14), plotH + 13);
+  }
+  return { x, step, lo, hi };
+}
+
+// Frequency-domain markers: server-side groups, per-browser enable state
+// and priority order (top of the list is drawn last, i.e. in front).
+// A group without a stored state uses its definition's "enabled" default.
+let markerDoc = null;
+let markerState = { order: [], enabled: {} };
+try {
+  const saved = JSON.parse(localStorage.getItem("ismviz-marker-state"));
+  if (saved && Array.isArray(saved.order) && saved.enabled) markerState = saved;
+} catch {}
+function saveMarkerState() {
+  localStorage.setItem("ismviz-marker-state", JSON.stringify(markerState));
+}
+function orderedGroups() {
+  if (!markerDoc || !Array.isArray(markerDoc.groups)) return [];
+  const rank = name => {
+    const i = markerState.order.indexOf(name);
+    return i < 0 ? markerState.order.length + markerDoc.groups.findIndex(g => g.name === name) : i;
+  };
+  return [...markerDoc.groups].sort((a, b) => rank(a.name) - rank(b.name));
+}
+const groupEnabled = g =>
+  g.name in markerState.enabled ? markerState.enabled[g.name] : g.enabled !== false;
+function renderMarkerList() {
+  const list = $("markerList");
+  list.innerHTML = "";
+  const groups = orderedGroups();
+  groups.forEach((g, i) => {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;gap:8px;padding:3px 0";
+    const box = document.createElement("input");
+    box.type = "checkbox"; box.checked = groupEnabled(g);
+    box.onchange = () => {
+      markerState.enabled[g.name] = box.checked;
+      saveMarkerState(); if (data) draw();
+    };
+    const name = document.createElement("span");
+    name.textContent = g.name; name.style.flex = "1";
+    const move = (dir, label) => {
+      const b = document.createElement("button");
+      b.textContent = label; b.disabled = dir < 0 ? i === 0 : i === groups.length - 1;
+      b.onclick = () => {
+        const names = groups.map(x => x.name);
+        [names[i], names[i + dir]] = [names[i + dir], names[i]];
+        markerState.order = names;
+        saveMarkerState(); renderMarkerList(); if (data) draw();
+      };
+      return b;
+    };
+    row.append(box, name, move(-1, "↑"), move(1, "↓"));
+    list.append(row);
+  });
+}
+async function loadMarkers() {
+  try {
+    markerDoc = await (await fetch("/api/markers")).json();
+    // Tolerate a not-yet-restarted server still serving the legacy shape.
+    if (!markerDoc.groups && Array.isArray(markerDoc.profiles))
+      markerDoc = { groups: markerDoc.profiles.map(p => ({
+        name: p.name, elements: p.elements, enabled: p.elements.length > 0 })) };
+  } catch { return; }
+  renderMarkerList();
+  $("markerJson").value = JSON.stringify(markerDoc, null, 1);
+}
+$("openMarkers").onclick = () => { renderMarkerList(); $("markerDialog").showModal(); };
+$("closeMarkers").onclick = () => $("markerDialog").close();
+$("saveMarkers").onclick = async () => {
+  let doc;
+  try { doc = JSON.parse($("markerJson").value); }
+  catch { $("markerNote").textContent = "JSONとして読めない"; return; }
+  const res = await fetch("/api/markers", { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(doc) });
+  if (!res.ok) {
+    $("markerNote").textContent = "保存失敗: 定義が不正 (型・範囲・名前重複を確認)";
+    return;
+  }
+  $("markerNote").textContent = "保存した";
+  await loadMarkers();
+  if (data) draw();
+};
+loadMarkers();
+
+const markerColor = (color, fallback) =>
+  !color ? fallback : color.startsWith("#") ? color : css("--" + color);
+function drawBracket(g, axis, lo, hi, label, color, showLabel = true, dash = false) {
+  if (hi < axis.lo || lo > axis.hi) return;
+  const x1 = Math.max(L, axis.x(lo)), x2 = Math.min(axis.x(axis.hi), axis.x(hi));
+  if (x2 - x1 < 3) return;
+  const mid = (x1 + x2) / 2;
+  const half = showLabel && label ? g.measureText(label).width / 2 + 3 : 0;
+  g.save();
+  g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 1.5; g.textAlign = "center";
+  if (dash) g.setLineDash([4, 3]);
+  g.beginPath();
+  g.moveTo(x1, 20); g.lineTo(x1, 13); g.lineTo(mid - half, 13);
+  g.moveTo(mid + half, 13); g.lineTo(x2, 13); g.lineTo(x2, 20);
+  g.stroke();
+  g.setLineDash([]);
+  if (showLabel && label) g.fillText(label, mid, 16);
+  g.restore();
+}
+function drawTick(g, axis, plotH, mhz, label, color, showLabel = true) {
+  if (mhz < axis.lo || mhz > axis.hi) return;
+  const x = axis.x(mhz);
+  g.save();
+  g.strokeStyle = color; g.fillStyle = color; g.textAlign = "center";
+  g.globalAlpha = 0.18; g.setLineDash([2, 4]);
+  g.beginPath(); g.moveTo(x, 22); g.lineTo(x, plotH - 20); g.stroke();
+  g.setLineDash([]); g.globalAlpha = 1; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(x, plotH - 8); g.lineTo(x, plotH); g.stroke();
+  if (showLabel && label) {
+    const w = g.measureText(label).width + 8;
+    const lx = Math.min(Math.max(x, L + w / 2), axis.x(axis.hi) - w / 2);
+    g.globalAlpha = 0.75; g.fillStyle = css("--surface");
+    g.fillRect(lx - w / 2, plotH - 24, w, 13);
+    g.globalAlpha = 1; g.fillStyle = color;
+    g.fillText(label, lx, plotH - 14);
+  }
+  g.restore();
+}
+function drawMarkers(g, axis, plotH, src) {
+  src = src || data;
+  if (!markerDoc || !src.config) return;
+  const band = src.config.band;
+  const wifi = band === "2g4" || band === "5g";
+  const width = src.config.width_mhz ||
+    (band === "dect" ? 1.728 : band === "lte_b42" ? 20 : band.startsWith("lte") ? 10 : 20);
+  const wifiColors = { 1: "--s1", 6: "--s2", 11: "--s3" };
+  const cycle = ["--s1", "--s2", "--s3"];
+  const elements = orderedGroups().filter(groupEnabled).reverse()
+    .flatMap(gr => gr.elements);
+  for (const el of elements) {
+    if (el.type === "channels") {
+      if (el.band === "*" ? wifi : el.band !== band) continue;
+      const targets = el.select === "all" ? src.channels
+        : src.channels.filter(c => el.select.includes(c.n));
+      const slotPx = Math.abs(axis.x(width) - axis.x(0));
+      const labelStep = Math.max(1, Math.ceil(38 / Math.max(slotPx, 1)));
+      targets.forEach((c, i) => {
+        const fallback = css(band === "2g4" && wifiColors[c.n]
+          ? wifiColors[c.n] : cycle[i % 3]);
+        drawBracket(g, axis, c.mhz - width / 2, c.mhz + width / 2,
+                    (wifi ? "ch" : "") + c.label,
+                    markerColor(el.color, fallback), i % labelStep === 0);
+      });
+    } else if (el.type === "bracket") {
+      drawBracket(g, axis, el.lo, el.hi, el.label,
+                  markerColor(el.color, css("--ink2")), true, !!el.dash);
+    } else if (el.type === "tick") {
+      drawTick(g, axis, plotH, el.mhz, el.label,
+               markerColor(el.color, css("--ink2")));
+    } else if (el.type === "ticks") {
+      const items = [...el.items].sort((a, b) => a.mhz - b.mhz);
+      const spacingPx = items.length > 1
+        ? Math.abs(axis.x(items[1].mhz) - axis.x(items[0].mhz)) : 999;
+      const labelStep = Math.max(1, Math.ceil(34 / Math.max(spacingPx, 1)));
+      items.forEach((it, i) => drawTick(g, axis, plotH, it.mhz, it.label,
+        markerColor(el.color, css("--ink2")), i % labelStep === 0));
+    }
+  }
+}
+function yGrid(g, w, lo, hi, step, y) {
+  g.strokeStyle = css("--grid"); g.fillStyle = css("--ink"); g.textAlign = "right";
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    g.beginPath(); g.moveTo(L, y(v)); g.lineTo(w - R, y(v)); g.stroke();
+    g.fillText(v, L - 6, y(v) + 4);
+  }
+}
+
+function crosshair(g, axis, plotH) {
+  if (hover === null) return;
+  g.strokeStyle = css("--ink2");
+  g.beginPath(); g.moveTo(axis.x(data.freqs[hover]), 0); g.lineTo(axis.x(data.freqs[hover]), plotH); g.stroke();
+}
+
+let spectrumAxisState = { key: "" };
+function drawSpectrum() {
+  const { g, w, h } = setup($("spectrum")), plotH = h - 18;
+  // Stable axis: expands at once, shrinks only after 30 s inside
+  // the smaller range, so it cannot jump with the gain interleave
+  // (see ClientConfig.stableAxisRange).
+  const axisKey = data.config.band + "/" + data.freqs.length
+    + "/" + data.freqs[0];
+  if (spectrumAxisState.key !== axisKey)
+    spectrumAxisState = { key: axisKey };
+  const axisRange = ClientConfig.stableAxisRange(
+    spectrumAxisState,
+    [...data.floor_db, ...data.now_db, ...data.max_db], Date.now());
+  if (!axisRange) return;
+  const { lo, hi } = axisRange;
+  const y = v => plotH - (v - lo) / (hi - lo) * (plotH - 8);
+  yGrid(g, w, lo, hi, 10, y);
+  const axis = freqAxis(g, w, plotH);
+  drawMarkers(g, axis, plotH);
+  const line = (values, color, dash) => {
+    g.strokeStyle = color; g.lineWidth = dash ? 1 : 1.5; g.setLineDash(dash || []);
+    g.beginPath();
+    let pen = false;
+    values.forEach((v, i) => {
+      if (v === null) { pen = false; return; }
+      g[pen ? "lineTo" : "moveTo"](axis.x(data.freqs[i]), y(v)); pen = true;
+    });
+    g.stroke(); g.setLineDash([]); g.lineWidth = 1;
+  };
+  line(data.max_db, css("--s3"));
+  line(data.now_db, css("--s1"));
+  line(data.avg_db, css("--s2"));
+  line(data.threshold_db, css("--ink2"), [4, 3]);
+  crosshair(g, axis, plotH);
+}
+
+// Occupancy snapshots for rise/fall colouring: compare against ~5 s ago.
+// The occupancy itself is a window aggregate, so a shorter lag would mostly
+// show quantisation jitter; 5 s gives a readable trend at the default 30 s
+// window.  Colour: orange rising, blue falling, grey flat; depth saturates
+// at +-2 percentage points, deadband 0.1 points.
+let occHist = [], occKey = "";
+function recordOccupancy() {
+  const key = data.config.band + "/" + data.occupancy.length;
+  if (occKey !== key) { occKey = key; occHist = []; }
+  const now = Date.now();
+  if (occHist.length && now - occHist[occHist.length - 1].t < 500) return;
+  occHist.push({ t: now, occ: data.occupancy.slice() });
+  while (occHist.length && now - occHist[0].t > 12000) occHist.shift();
+}
+function occupancyReference() {
+  const target = Date.now() - 5000;
+  let ref = null;
+  for (const e of occHist) {
+    if (e.t <= target) ref = e; else break;
+  }
+  return ref && Date.now() - ref.t >= 2500 ? ref.occ : null;
+}
+function drawOccupancy() {
+  const { g, w, h } = setup($("occupancy")), plotH = h - 18, top = 6;
+  const y = v => plotH - v / 100 * (plotH - top);
+  yGrid(g, w, 0, 100, 25, y);
+  const axis = freqAxis(g, w, plotH);
+  drawMarkers(g, axis, plotH);
+  const ref = occupancyReference(), flat = css("--ink2");
+  const width = Math.max(1, (w - L - R) / data.freqs.length - 1);
+  data.occupancy.forEach((v, i) => {
+    if (v === null || v <= 0) return;
+    let color = flat;
+    if (ref && ref[i] !== null) {
+      const delta = (v - ref[i]) * 100;  // percentage points
+      if (Math.abs(delta) > 0.1) {
+        const t = Math.min(1, Math.abs(delta) / 2);
+        color = `hsl(${delta > 0 ? 14 : 210} 88% ${68 - 23 * t}%)`;
+      }
+    }
+    g.fillStyle = color;
+    g.fillRect(axis.x(data.freqs[i]) - width / 2, y(v * 100), width, plotH - y(v * 100));
+  });
+  g.strokeStyle = css("--axis"); g.beginPath(); g.moveTo(L, plotH); g.lineTo(w - R, plotH); g.stroke();
+  crosshair(g, axis, plotH);
+}
+
+const clamp01 = v => Math.max(0, Math.min(1, v));
+function hslRgb(h, s, l) {  // h: 0-360, s/l: 0-1
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+  const rgb = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x]
+            : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return rgb.map(v => Math.round((v + m) * 255));
+}
+
+function waterfallRow(mode, nowDb, floorDb, prev, band) {
+  // Palette conversion range (floor-relative Lower/Higher dB):
+  // global default with per-band override, shared by both modes.
+  const range = typeof ClientConfig !== "undefined" &&
+    ClientConfig.rangeFor ? ClientConfig.rangeFor(band)
+    : { lower: 2, higher: 32 };
+  const relOf = (v, floor) => typeof ClientConfig !== "undefined" &&
+    ClientConfig.relOf ? ClientConfig.relOf(v, floor, range)
+    : clamp01((v - floor - 2) / 30);
+  const row = new ImageData(nowDb.length, 1), color = ramp();
+  // Diff palette (amplitude -> hue stops, delta -> luminance
+  // curve) is user-editable via the palette dialog; the default
+  // reproduces the original blue->red hue x luminance mapping:
+  // a static strong signal stays dark, only its onset flashes
+  // bright, and its disappearance drops to near black.
+  const diffCfg = mode === "diff"
+    && typeof ClientConfig !== "undefined"
+    && ClientConfig.diffPalette ? ClientConfig.diffPalette() : null;
+  const diffHueCfg = mode === "diffhue"
+    && typeof ClientConfig !== "undefined"
+    && ClientConfig.diffHuePalette ? ClientConfig.diffHuePalette() : null;
+  nowDb.forEach((v, i) => {
+    let rgb;
+    if (v === null || floorDb[i] === null) rgb = mode !== "level" ? [0, 0, 0] : color(0);
+    else if (mode === "diff") {
+      const rel = relOf(v, floorDb[i]);
+      const p = prev && prev[i] !== null ? prev[i] : v;
+      const d = v - p;  // dB per row
+      if (diffCfg) rgb = ClientConfig.diffColor(rel, d, diffCfg);
+      else {
+        const up = clamp01((d - 2) / 10), down = clamp01((-d - 2) / 10);
+        rgb = hslRgb(240 - 240 * rel, 0.35 + 0.55 * rel, Math.max(0.02, 0.07 + 0.58 * up - 0.05 * down));
+      }
+    } else if (mode === "diffhue") {
+      const rel = relOf(v, floorDb[i]);
+      const p = prev && prev[i] !== null ? prev[i] : v;
+      const d = v - p;
+      if (diffHueCfg) rgb = ClientConfig.diffHueColor(rel, d, diffHueCfg);
+      else {
+        const t = clamp01((Math.abs(d) - 2) / 10);
+        rgb = hslRgb(d < 0 ? 240 - 240 * t : 0,
+                     d === 0 ? 0 : 0.8 * t, 0.03 + 0.55 * rel);
+      }
+    } else rgb = color(relOf(v, floorDb[i]));
+    row.data.set([...rgb, 255], i * 4);
+  });
+  return row;
+}
+// Re-render a waterfall image from its stored raw rows, so switching the
+// display mode (or theme) recolours the accumulated history instead of
+// discarding it.  Entries are {now, floor} or {gap: true} separators.
+function renderWaterfall(image, hist, mode, band) {
+  const g = image.getContext("2d");
+  g.clearRect(0, 0, image.width, image.height);
+  let prev = null;
+  hist.forEach((e, i) => {
+    const y = hist.length - 1 - i;
+    if (e.gap) {
+      g.fillStyle = "#ffffff"; g.fillRect(0, y, image.width, 1);
+      prev = null;
+      return;
+    }
+    g.putImageData(waterfallRow(mode, e.now, e.floor, prev, band), 0, y);
+    prev = e.now;
+  });
+}
+function pushWaterfall() {
+  // During the hourly wideband survey the spectrum is a moving
+  // 17 MHz slice; keep the main band's accumulated waterfall intact
+  // instead of resetting it every segment.
+  if (data.config.survey && data.config.survey.active) return;
+  const mode = $("wfMode").value;
+  const geom = data.config.band + "/" + data.freqs.length + "/" + data.freqs[0];
+  if (wfGeom !== geom) {
+    wfGeom = geom; wfHist = []; wfRenderKey = "";
+    wfImage = document.createElement("canvas");
+    wfImage.width = data.freqs.length; wfImage.height = WF_ROWS;
+  }
+  wfHist.push({ t: Date.now() / 1000, now: data.now_db.slice(), floor: data.floor_db.slice() });
+  if (wfHist.length > WF_ROWS) wfHist.shift();
+  const renderKey = mode + css("--surface") + (localStorage.getItem("ismviz-palette-v1") || "") +
+    (localStorage.getItem("ismviz-diff-palette-v1") || "") +
+    (localStorage.getItem("ismviz-diffhue-palette-v1") || "") +
+    (localStorage.getItem("ismviz-palette-range-v1") || "");
+  if (wfRenderKey !== renderKey) {
+    wfRenderKey = renderKey;
+    renderWaterfall(wfImage, wfHist, mode, data.config.band);
+  } else {
+    const g = wfImage.getContext("2d");
+    const prev = wfHist.length > 1 ? wfHist[wfHist.length - 2].now : null;
+    g.drawImage(wfImage, 0, 1);
+    g.putImageData(waterfallRow(mode, data.now_db, data.floor_db, prev,
+                                data.config.band), 0, 0);
+  }
+}
+function refreshWaterfall() {
+  if (!wfImage || !wfHist.length) return;
+  const mode = $("wfMode").value;
+  wfRenderKey = mode + css("--surface") + (localStorage.getItem("ismviz-palette-v1") || "") +
+    (localStorage.getItem("ismviz-diff-palette-v1") || "") +
+    (localStorage.getItem("ismviz-diffhue-palette-v1") || "") +
+    (localStorage.getItem("ismviz-palette-range-v1") || "");
+  renderWaterfall(wfImage, wfHist, mode,
+                  data && data.config ? data.config.band : null);
+  drawWaterfall();
+}
+
+function drawWaterfall() {
+  const { g, w, h } = setup($("waterfall")), plotH = h - 18;
+  g.imageSmoothingEnabled = false;
+  if (wfImage) g.drawImage(wfImage, L, 0, w - L - R, plotH);
+  const axis = freqAxis(g, w, plotH, null, true);
+  drawMarkers(g, axis, plotH);
+  crosshair(g, axis, plotH);
+  // colour scale
+  const color = ramp(), wfMode = $("wfMode").value;
+  const diffCfg = wfMode === "diff"
+    && typeof ClientConfig !== "undefined"
+    && ClientConfig.diffPalette ? ClientConfig.diffPalette() : null;
+  const diffHueCfg = wfMode === "diffhue"
+    && typeof ClientConfig !== "undefined"
+    && ClientConfig.diffHuePalette ? ClientConfig.diffHuePalette() : null;
+  for (let i = 0; i < 60; i++) {
+    const rel = 1 - i / 59;
+    const rgb = wfMode === "diff"
+      ? (diffCfg ? ClientConfig.diffColor(rel,
+            diffCfg.curve.deadband + diffCfg.curve.span, diffCfg)
+                 : hslRgb(240 * i / 59, 0.85, 0.4))
+      : wfMode === "diffhue"
+      ? (diffHueCfg ? ClientConfig.diffHueColor(rel, 0, diffHueCfg)
+                    : hslRgb(0, 0, 0.03 + 0.55 * rel))
+      : color(rel);
+    g.fillStyle = `rgb(${rgb.join(",")})`;
+    g.fillRect(L - 14, 10 + i * 2, 8, 2);
+  }
+  g.fillStyle = css("--ink"); g.textAlign = "right";
+  const range = typeof ClientConfig !== "undefined" &&
+    ClientConfig.rangeFor && data && data.config
+    ? ClientConfig.rangeFor(data.config.band)
+    : { lower: 2, higher: 32, override: false };
+  g.fillText(String(range.higher), L - 18, 16);
+  g.fillText(String(range.lower), L - 18, 130);
+  const rangeButton = $("openRange");
+  const rangeLabel = range.override
+    ? `範囲 (この帯域: +${range.lower}〜+${range.higher} dB 上書き中)`
+    : "範囲 (この帯域)";
+  if (rangeButton.textContent !== rangeLabel)
+    rangeButton.textContent = rangeLabel;
+}
+
+
+
+
+function draw() {
+  if (!data || !data.freqs) return;
+  drawSpectrum(); drawOccupancy(); drawWaterfall();
+}
+
+function showStatus(status) {
+  const badge = $("badge");
+  badge.className = "badge";
+  if (status.simulated) badge.textContent = "シミュレーション信号";
+  else badge.textContent = status.chip || "実機";
+  if (status.state === "error") {
+    badge.className = "badge warn"; $("status").textContent = "⚠ " + status.message; return;
+  }
+  if (status.state !== "running") { $("status").textContent = "接続中…"; return; }
+  $("status").textContent = `${status.sweeps_per_s} sweep/s ・ 実観測時間 ${status.observed_pct}% ・ ` +
+    `観測数 ${status.looks}` + (status.retries ? ` ・ 再試行 ${status.retries}` : "") + (status.clip_pct > 0.5 ? ` ・ ⚠ クリップ ${status.clip_pct}% (ゲインを下げてください)` : "");
+}
+
+let controlsSynced = false;
+function syncControls(config) {
+  if (controlsSynced) return;
+  controlsSynced = true;
+  $("margin").value = $("marginOut").value = config.margin_db;
+  $("window").value = config.window_s;
+  if (config.gain_range) { $("gain").min = config.gain_range[0]; $("gain").max = config.gain_range[1]; }
+  $("auto").checked = config.gain === "auto";
+  if (config.gain !== "auto") $("gain").value = $("gainOut").value = config.gain;
+  $("gain").disabled = config.gain === "auto";
+}
+
+const clientId = sessionStorage.getItem("ismviz-client") ||
+  (() => { const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+           sessionStorage.setItem("ismviz-client", id); return id; })();
+let iControl = true;
+let lastConfig = null;
+const commandTracker = typeof CommandUI !== "undefined"
+  ? CommandUI.createTracker(clientId) : null;
+const post = (change, anchor) => typeof CommandUI !== "undefined"
+  ? CommandUI.postControl({ clientId, name: "ブラウザ", change,
+                            config: lastConfig, tracker: commandTracker,
+                            anchor })
+  : fetch("/config", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...change, _client: clientId,
+                             _name: "ブラウザ" }) })
+      .then(r => ({ accepted: r.ok, cancelled: false }));
+function syncControl(config) {
+  lastConfig = config;
+  if (commandTracker) commandTracker.observe(config);
+  const c = config.controller;
+  iControl = !c || c.id === clientId;
+  $("controlNote").textContent =
+    config.command === "logger"
+      ? `指揮権: Logger (全帯域を巡回記録中、次は ${config.next_band} あと${config.switch_in}秒)`
+    : !c ? "指揮権: なし"
+    : iControl ? "指揮権: あなた (無操作10分でLoggerへ返還)"
+    : `指揮権: ${c.name} (操作すると取得を確認します)`;
+  $("takeControl").hidden = iControl;
+  $("releaseControl").hidden = !c || !iControl;
+  /* Controls stay operable without command; they only look disabled
+   * (greyed) while another operator holds it, and touching one asks
+   * before taking command over.  Logger-held gets a weaker look:
+   * taking over is silent but pauses the patrol. */
+  const other = Boolean(c) && !iControl &&
+    config.command === "operator";
+  const loggerHeld = config.command === "logger";
+  for (const id of ["band", "margin", "window", "gain", "auto", "reset"]) {
+    const el = $(id);
+    el.disabled = id === "gain" && $("auto").checked;
+    el.classList.toggle("noCommand", other);
+    el.classList.toggle("loggerCommand", loggerHeld);
+    if (other) {
+      el.setAttribute("aria-disabled", "true");
+      el.title = "指揮権がありません。操作すると取得を確認します";
+    } else {
+      el.removeAttribute("aria-disabled");
+      el.title = loggerHeld
+        ? "Logger巡回中。操作すると指揮権を取って巡回が止まります" : "";
+    }
+  }
+}
+$("takeControl").onclick = e =>
+  post({ activity: true, _force: true }, e.currentTarget);
+$("releaseControl").onclick = e =>
+  post({ _release: true }, e.currentTarget);
+/* Revert a control to the server-side value when taking command was
+ * cancelled or failed, so the UI does not show an unapplied change. */
+function revertControls() {
+  if (!lastConfig) return;
+  $("margin").value = $("marginOut").value = lastConfig.margin_db;
+  $("window").value = lastConfig.window_s;
+  $("auto").checked = lastConfig.gain === "auto";
+  if (lastConfig.gain !== "auto")
+    $("gain").value = $("gainOut").value = lastConfig.gain;
+  $("gain").disabled = $("auto").checked;
+}
+const postRevert = async (change, anchor) => {
+  const r = await post(change, anchor);
+  if (!r.accepted) revertControls();
+  return r;
+};
+/* Margin posts live while dragging only when we already hold command;
+ * otherwise a single post on release, so the take-over confirmation
+ * does not fire repeatedly mid-drag. */
+$("margin").oninput = e => { $("marginOut").value = e.target.value;
+  if (iControl) post({ margin_db: +e.target.value }, e.target); };
+$("margin").onchange = e => {
+  if (!iControl) postRevert({ margin_db: +e.target.value }, e.target); };
+$("window").onchange = e =>
+  postRevert({ window_s: +e.target.value }, e.target);
+$("gain").onchange = e => { $("gainOut").value = e.target.value;
+  postRevert({ gain: +e.target.value }, e.target); };
+$("auto").onchange = e => { $("gain").disabled = e.target.checked;
+  postRevert({ gain: e.target.checked ? "auto" : +$("gain").value },
+             e.target); };
+$("reset").onclick = async e => {
+  const r = await post({ reset: true }, e.currentTarget);
+  if (r.accepted) { wfHist = []; wfGeom = ""; wfImage = null; }
+};
+$("wfMode").onchange = () => {
+  refreshWaterfall();
+  $("wfNote").textContent = $("wfMode").value === "diff"
+    ? "色相が振幅、輝度が前行からのΔ (デフォルトは青=弱い→赤=強い、+2dB以下は無反応、+12dBで最大)。静止した強い信号は暗く、出現の瞬間だけ明るく光り、消滅は黒く抜ける。「パレット」で色相ストップと輝度カーブを編集できる。"
+    : $("wfMode").value === "diffhue"
+    ? "輝度が振幅、色相が前行からのΔ (デフォルトは下降=青、静止=灰、上昇=赤)。静止した強い信号は明るい灰、出現で赤く、消滅で青く抜ける。「パレット」でΔ軸の色ストップと輝度カーブを編集できる。"
+    : "色がフロアからのdB (表示範囲は左の色スケール、「パレット」でGlobal、「範囲」でこの帯域だけ上書き)。";
+};
+function syncBand(config) {
+  if (config.survey && config.survey.active) {
+    const s = config.survey;
+    $("bandNote").textContent =
+      `サーベイ中: ${s.range[0]}–${s.range[1]} MHz, 中心 ${s.center} MHz ` +
+      `(${s.progress[0]}/${s.progress[1]}), gain ${s.gain}`;
+    return;
+  }
+  if ($("band").value !== config.band) $("band").value = config.band;
+  const interleave = config.interleave
+    ? `, gain ${config.gain} (${config.interleave.period_s}秒×${config.interleave.gains.join("/")})`
+    : "";
+  $("bandNote").textContent = config.command === "logger"
+    ? `巡回中: ${config.band} (preset gain ${config.preset_gain}${interleave})`
+    : config.command === "operator"
+      ? `手動保持: ${config.band} (preset gain ${config.preset_gain})`
+      : "";
+}
+$("band").onchange = async e => {
+  const prev = lastConfig ? lastConfig.band : e.target.value;
+  const r = await post({ band: e.target.value }, e.target);
+  if (r.accepted) { wfHist = []; wfGeom = ""; wfImage = null; }
+  else e.target.value = prev;
+};
+// Any operation counts as viewing: it postpones the return to the home band.
+let lastActivity = 0;
+for (const type of ["pointerdown", "keydown", "wheel", "touchstart"])
+  addEventListener(type, () => {
+    const now = Date.now();
+    if (iControl && now - lastActivity > 30000) {
+      lastActivity = now; post({ activity: true });
+    }
+  }, { passive: true });
+$("pause").onclick = e => { paused = !paused; e.target.textContent = paused ? "再開" : "一時停止"; };
+
+const tip = $("tip");
+function showTip(event, text) {
+  tip.textContent = text; tip.style.display = "block";
+  tip.style.left = Math.min(event.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = (event.clientY + 14) + "px";
+}
+function hideTip() { tip.style.display = "none"; hover = null; draw(); }
+for (const id of ["spectrum", "occupancy", "waterfall"]) {
+  $(id).onmousemove = e => {
+    if (!data || !data.freqs) return;
+    const box = e.target.getBoundingClientRect(), n = data.freqs.length;
+    const i = Math.floor((e.clientX - box.left - L) / (box.width - L - R) * n);
+    if (i < 0 || i >= n) return hideTip();
+    hover = i; draw();
+    const db = v => v === null ? "-" : v.toFixed(1) + " dB";
+    showTip(e, `${data.freqs[i].toFixed(2)} MHz\n占有率 ${data.occupancy[i] === null ? "-" : (data.occupancy[i] * 100).toFixed(1) + " %"}\n` +
+      `直近 ${db(data.now_db[i])}\n平均 ${db(data.avg_db[i])}\n最大 ${db(data.max_db[i])}\nしきい値 ${db(data.threshold_db[i])}`);
+  };
+  $(id).onmouseleave = hideTip;
+}
+addEventListener("resize", draw);
+
+
+// Backfill the main waterfall from recorded rows (last 15 minutes
+// of the current band, 3 s composite buckets; see Backfill).
+// Re-runs when the displayed band changes; live rows win on overlap.
+let backfillBand = null;
+async function backfillMain() {
+  if (typeof Backfill === "undefined" || !data || !data.config) return;
+  const band = data.config.band;
+  if (band === "survey" || band === backfillBand) return;
+  backfillBand = band;
+  const note = $("backfillNote");
+  note.textContent = "過去15分を読み込み中";
+  try {
+    const { entries } = await Backfill.fetchBand(band, 15, 20);
+    if (backfillBand !== band) return;
+    const live = wfHist.filter(e => e.t);
+    const firstLive = live.length ? live[0].t : Infinity;
+    const past = entries.filter(e => e.t < firstLive - 1 &&
+      e.now && data.freqs && e.now.length === data.freqs.length);
+    if (past.length) {
+      wfHist = [...past, ...wfHist].slice(-WF_ROWS);
+      wfRenderKey = "";
+      refreshWaterfall();
+    }
+    note.textContent = "過去15分を表示中";
+  } catch {
+    note.textContent = "";
+    backfillBand = null;
+  }
+}
+
+let eventSource = null;
+function connectEvents() {
+  if (eventSource) eventSource.close();
+  const normalize = $("normalizeGain").checked ? "" : "&normalize=0";
+  const composite = $("compositeGain").checked ? "" : "&composite=0";
+  eventSource = new EventSource(
+    "/events?client=" + encodeURIComponent(clientId) + normalize + composite);
+  eventSource.onmessage = event => {
+    const message = JSON.parse(event.data);
+    showStatus(message.status);
+    if (!message.freqs || paused) return;
+    data = message;
+    syncControls(data.config);
+    syncBand(data.config);
+    syncControl(data.config);
+    recordOccupancy();
+    pushWaterfall();
+    draw();
+    backfillMain();
+  };
+}
+$("normalizeGain").checked =
+  localStorage.getItem("ismviz-normalize-gain") !== "0";
+$("normalizeGain").onchange = () => {
+  localStorage.setItem("ismviz-normalize-gain",
+                       $("normalizeGain").checked ? "1" : "0");
+  connectEvents();
+};
+$("compositeGain").checked =
+  localStorage.getItem("ismviz-composite-gain") !== "0";
+$("compositeGain").onchange = () => {
+  localStorage.setItem("ismviz-composite-gain",
+                       $("compositeGain").checked ? "1" : "0");
+  connectEvents();
+};
+$("wfMode").value =
+  ["diff", "diffhue"].includes(localStorage.getItem("ismviz-wf-mode"))
+    ? localStorage.getItem("ismviz-wf-mode") : "level";
+$("wfMode").addEventListener("change", () =>
+  localStorage.setItem("ismviz-wf-mode", $("wfMode").value));
+$("openClientConfig").onclick = () =>
+  ClientConfig.openDialog(() => location.reload());
+$("openPalette").onclick = () =>
+  ClientConfig.openPaletteEditor(() => refreshWaterfall());
+$("openRange").onclick = () => {
+  if (!data || !data.config) return;
+  const band = data.config.band;
+  const option = [...$("band").options].find(o => o.value === band);
+  ClientConfig.openRangeEditor(band, option ? option.textContent : band,
+                               () => refreshWaterfall());
+};
+if (typeof ClientConfig !== "undefined")
+  ClientConfig.applyFromQuery().then(applied => {
+    if (applied) {
+      $("cfgApplied").textContent = "URLの設定を適用しました";
+      setTimeout(() => location.reload(), 600);
+    }
+  });
+/* CSV of the currently displayed spectrum, generated client-side
+ * from the SSE data already on screen (was GET /export.csv). */
+$("exportCsv").onclick = () => {
+  if (!data || !data.freqs) return;
+  const lines = ["freq_mhz,occupancy,avg_db,max_db,floor_db"];
+  data.freqs.forEach((f, i) => lines.push(
+    [f, data.occupancy[i], data.avg_db[i], data.max_db[i],
+     data.floor_db[i]].map(v => v === null ? "" : v).join(",")));
+  const url = URL.createObjectURL(
+    new Blob([lines.join("\n") + "\n"], { type: "text/csv" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = "ism_occupancy.csv"; a.click();
+  URL.revokeObjectURL(url);
+};
+connectEvents();
+</script>
+</body>
+</html>

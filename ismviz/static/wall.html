@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>全帯域ウォーターフォール - ISM Band Monitor</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #000000; --ink2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2;
+  /* Grid lines drawn over the waterfall keep the dark-mode
+   * colour in both modes: the waterfall background is the
+   * palette, not the page, so a light-mode pale line vanishes. */
+  --wf-grid: #303030; --border: rgba(11,11,11,.10);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --bad: #dc3c3d;
+  --ramp0: #ffffff; --ramp1: #cce3fd; --ramp2: #338ced; --ramp3: #0e3d7e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #ffffff; --ink2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.10);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888;
+    --ramp0: #191919; --ramp1: #0e3d7e; --ramp2: #338ced; --ramp3: #cce3fd;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px; background: var(--page); color: var(--ink);
+       font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1 { font-size: 18px; margin: 0; }
+header { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin-bottom: 10px; }
+#status { color: var(--ink2); font-variant-numeric: tabular-nums; }
+button, select, a.button { font: inherit; color: var(--ink); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; cursor: pointer; text-decoration: none; }
+section { background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+          padding: 10px 12px; margin-bottom: 10px; }
+canvas { display: block; width: 100%; }
+.note { color: var(--ink2); margin: 4px 0 0; }
+/* Panel operation buttons (reorder/size/range/hide/main) stay out
+ * of the way until the panel is hovered or keyboard-focused.
+ * Opacity only, so the header layout never shifts; the status
+ * text (observing/frozen/range-override) is always visible.
+ * Touch devices have no hover, so buttons are always shown. */
+/* Panels in one grid row share the row height (set by the tallest
+ * panel); the canvas flexes to fill the cell so a small panel next
+ * to a tall one stretches its waterfall vertically instead of
+ * leaving blank space under it.  The canvas keeps its base height
+ * as flex basis/minimum, so lone or full-width rows stay as before. */
+.wallCell { position: relative; min-width: 0;
+  display: flex; flex-direction: column; }
+.wallCell canvas { flex: 1 1 auto; }
+.panelHeadRow { position: relative; }
+.panelHead { display: block; width: 100%; }
+/* Band name in pure ink bold; the "— 最終 …" tail stays a
+ * grey note at normal weight. */
+.panelHeadTitle { color: var(--ink); font-weight: 700; }
+.panelOps { position: absolute; top: -2px; right: 0; z-index: 2;
+  display: inline-flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;
+  background: var(--surface); padding: 2px 0 2px 8px; border-radius: 6px;
+  box-shadow: -12px 0 12px var(--surface);
+  opacity: 0; transition: opacity .15s ease; }
+.wallCell:hover .panelOps, .wallCell:focus-within .panelOps {
+  opacity: 1; }
+@media (hover: none) {
+  .panelOps { position: static; opacity: 1; box-shadow: none;
+    padding-left: 0; justify-content: flex-start; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>全帯域ウォーターフォール (巡回)</h1>
+  <a class="button" href="/">← メイン</a>
+  <label>表示 <select id="wfMode">
+    <option value="level">振幅 (フロアからのdB)</option>
+    <option value="diff">色相=振幅 × 輝度=Δt微分</option>
+    <option value="diffhue">輝度=振幅 × 色相=Δt微分</option>
+  </select></label>
+  <span id="status">connecting…</span>
+  <button id="openPalette">パレット</button>
+  <button id="openClientConfig">表示設定</button>
+  <span class="note" id="cfgApplied"></span>
+  <span class="note" id="backfillNote"></span>
+</header>
+<section>
+  <p class="note" data-note-id="wall" style="margin:0 0 8px">Logger巡回中の帯域だけが1分間動き、他は最後の観測を保持する。
+    白線は巡回の再訪境界。セルをクリックすると指揮権を取ってメイン画面のその帯域へ移る。
+    パネルをクリックするとウォーターフォール→スペクトラム→占有率と切り替わり、
+    30秒無操作でウォーターフォールに戻る。メイン画面へは各パネルの「メインへ」から。
+    マーカーのON/OFF・優先度はメイン画面の「マーカー設定」と共通。
+    パネル上部の↑↓で並び替え、「サイズ」で通常/大/全幅、「非表示」で隠せる
+    (配置・パレットはこのブラウザに保存)。表示範囲 Lower/Higher は
+    「パレット」でGlobal指定、各パネルの「範囲」で帯域ごとに上書きできる。
+    パレットは振幅モード用と
+    Δtモード用 (色相ストップ＋輝度カーブ) の両方を編集できる。</p>
+  <div id="hiddenBar" style="display:none;margin-bottom:8px"></div>
+  <div id="bandWall" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px"></div>
+</section>
+<script src="/client-config.js"></script>
+<script>
+"use strict";
+// Standalone all-band wall.  Marker definitions come from /api/markers and
+// the enable/order state is shared with the main page via localStorage;
+// the drawing helpers below are copied from index.html.
+const $ = id => document.getElementById(id);
+const L = 46, R = 8, WF_ROWS = 220;
+let data = null;
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const clientId = "wall-" + Math.random().toString(36).slice(2, 10);
+let lastConfig = null;
+const commandTracker = typeof CommandUI !== "undefined"
+  ? CommandUI.createTracker(clientId) : null;
+async function post(body, anchor) {
+  if (typeof CommandUI !== "undefined")
+    return CommandUI.postControl(
+      { clientId, name: "全帯域ウォーターフォール", change: body,
+        config: lastConfig, tracker: commandTracker, anchor });
+  const r = await fetch("/config", { method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ _client: clientId,
+                           _name: "全帯域ウォーターフォール", ...body }) });
+  return { accepted: r.ok, cancelled: false };
+}
+function setup(canvas) {
+  // Draw at the laid-out height: the canvas flexes to the grid row
+  // height, so this is the base height or taller when stretched to
+  // match a taller neighbour.  Never write style.height here, or
+  // the stretched height would become the new flex basis and the
+  // panel could never shrink back.
+  const base = +(canvas.dataset.h ||
+                 (canvas.dataset.h = canvas.getAttribute("height")));
+  const h = canvas.clientHeight || base;
+  const w = canvas.clientWidth, dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  g.font = "11px system-ui, sans-serif"; g.lineWidth = 1;
+  return { g, w, h };
+}
+const hex = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+function ramp() {
+  const custom = typeof ClientConfig !== "undefined"
+    && ClientConfig.paletteStops();
+  if (custom) return ClientConfig.rampFromStops(custom);
+  const stops = [0, 1, 2, 3].map(i => hex(css("--ramp" + i)));
+  return v => {
+    const x = Math.max(0, Math.min(1, v)) * 3, i = Math.min(2, Math.floor(x)), f = x - i;
+    return stops[i].map((c, k) => Math.round(c + (stops[i + 1][k] - c) * f));
+  };
+}
+function freqAxis(g, w, plotH, freqs, overWaterfall) {
+  const f = freqs || data.freqs, step = f[1] - f[0], lo = f[0] - step / 2, hi = f[f.length - 1] + step / 2;
+  const x = mhz => L + (mhz - lo) / (hi - lo) * (w - L - R);
+  // Automatic tick spacing: pick the finest round interval whose
+  // labels fit without overlapping at this panel width, then put
+  // unlabelled minor grid lines between the labelled majors.
+  // (Keep in sync with the copy in the other page.)
+  const span = hi - lo, plotW = w - L - R;
+  const candidates = [0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500];
+  const px = tick => tick / span * plotW;
+  const tick = candidates.find(t => px(t) >= 48) ?? 500;
+  const minor = candidates.find(t =>
+    t < tick && Number.isInteger(tick / t) && tick / t <= 5 && px(t) >= 10);
+  g.fillStyle = css("--ink"); g.textAlign = "center";
+  const grid = css(overWaterfall ? "--wf-grid" : "--grid");
+  if (minor) {
+    g.strokeStyle = grid; g.globalAlpha = 0.55;
+    for (let m = Math.ceil(lo / minor) * minor; m <= hi; m += minor) {
+      if (Math.abs(m / tick - Math.round(m / tick)) < 1e-9) continue;
+      g.beginPath(); g.moveTo(x(m), 0); g.lineTo(x(m), plotH); g.stroke();
+    }
+    g.globalAlpha = 1;
+  }
+  g.strokeStyle = grid;
+  for (let m = Math.ceil(lo / tick) * tick; m <= hi; m += tick) {
+    g.beginPath(); g.moveTo(x(m), 0); g.lineTo(x(m), plotH); g.stroke();
+    const label = tick < 1 ? m.toFixed(1) : String(Math.round(m));
+    g.fillText(label, Math.min(Math.max(x(m), L + 14), w - R - 14), plotH + 13);
+  }
+  return { x, step, lo, hi };
+}
+let markerDoc = null;
+let markerState = { order: [], enabled: {} };
+try {
+  const saved = JSON.parse(localStorage.getItem("ismviz-marker-state"));
+  if (saved && Array.isArray(saved.order) && saved.enabled) markerState = saved;
+} catch {}
+function orderedGroups() {
+  if (!markerDoc || !Array.isArray(markerDoc.groups)) return [];
+  const rank = name => {
+    const i = markerState.order.indexOf(name);
+    return i < 0 ? markerState.order.length + markerDoc.groups.findIndex(g => g.name === name) : i;
+  };
+  return [...markerDoc.groups].sort((a, b) => rank(a.name) - rank(b.name));
+}
+const groupEnabled = g =>
+  g.name in markerState.enabled ? markerState.enabled[g.name] : g.enabled !== false;
+(async () => {
+  try { markerDoc = await (await fetch("/api/markers")).json(); } catch {}
+})();
+const markerColor = (color, fallback) =>
+  !color ? fallback : color.startsWith("#") ? color : css("--" + color);
+function drawBracket(g, axis, lo, hi, label, color, showLabel = true, dash = false) {
+  if (hi < axis.lo || lo > axis.hi) return;
+  const x1 = Math.max(L, axis.x(lo)), x2 = Math.min(axis.x(axis.hi), axis.x(hi));
+  if (x2 - x1 < 3) return;
+  const mid = (x1 + x2) / 2;
+  const half = showLabel && label ? g.measureText(label).width / 2 + 3 : 0;
+  g.save();
+  g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 1.5; g.textAlign = "center";
+  if (dash) g.setLineDash([4, 3]);
+  g.beginPath();
+  g.moveTo(x1, 20); g.lineTo(x1, 13); g.lineTo(mid - half, 13);
+  g.moveTo(mid + half, 13); g.lineTo(x2, 13); g.lineTo(x2, 20);
+  g.stroke();
+  g.setLineDash([]);
+  if (showLabel && label) g.fillText(label, mid, 16);
+  g.restore();
+}
+function drawTick(g, axis, plotH, mhz, label, color, showLabel = true) {
+  if (mhz < axis.lo || mhz > axis.hi) return;
+  const x = axis.x(mhz);
+  g.save();
+  g.strokeStyle = color; g.fillStyle = color; g.textAlign = "center";
+  g.globalAlpha = 0.18; g.setLineDash([2, 4]);
+  g.beginPath(); g.moveTo(x, 22); g.lineTo(x, plotH - 20); g.stroke();
+  g.setLineDash([]); g.globalAlpha = 1; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(x, plotH - 8); g.lineTo(x, plotH); g.stroke();
+  if (showLabel && label) {
+    const w = g.measureText(label).width + 8;
+    const lx = Math.min(Math.max(x, L + w / 2), axis.x(axis.hi) - w / 2);
+    g.globalAlpha = 0.75; g.fillStyle = css("--surface");
+    g.fillRect(lx - w / 2, plotH - 24, w, 13);
+    g.globalAlpha = 1; g.fillStyle = color;
+    g.fillText(label, lx, plotH - 14);
+  }
+  g.restore();
+}
+function drawMarkers(g, axis, plotH, src) {
+  src = src || data;
+  if (!markerDoc || !src.config) return;
+  const band = src.config.band;
+  const wifi = band === "2g4" || band === "5g";
+  const width = src.config.width_mhz ||
+    (band === "dect" ? 1.728 : band === "lte_b42" ? 20 : band.startsWith("lte") ? 10 : 20);
+  const wifiColors = { 1: "--s1", 6: "--s2", 11: "--s3" };
+  const cycle = ["--s1", "--s2", "--s3"];
+  const elements = orderedGroups().filter(groupEnabled).reverse()
+    .flatMap(gr => gr.elements);
+  for (const el of elements) {
+    if (el.type === "channels") {
+      if (el.band === "*" ? wifi : el.band !== band) continue;
+      const targets = el.select === "all" ? src.channels
+        : src.channels.filter(c => el.select.includes(c.n));
+      const slotPx = Math.abs(axis.x(width) - axis.x(0));
+      const labelStep = Math.max(1, Math.ceil(38 / Math.max(slotPx, 1)));
+      targets.forEach((c, i) => {
+        const fallback = css(band === "2g4" && wifiColors[c.n]
+          ? wifiColors[c.n] : cycle[i % 3]);
+        drawBracket(g, axis, c.mhz - width / 2, c.mhz + width / 2,
+                    (wifi ? "ch" : "") + c.label,
+                    markerColor(el.color, fallback), i % labelStep === 0);
+      });
+    } else if (el.type === "bracket") {
+      drawBracket(g, axis, el.lo, el.hi, el.label,
+                  markerColor(el.color, css("--ink2")), true, !!el.dash);
+    } else if (el.type === "tick") {
+      drawTick(g, axis, plotH, el.mhz, el.label,
+               markerColor(el.color, css("--ink2")));
+    } else if (el.type === "ticks") {
+      const items = [...el.items].sort((a, b) => a.mhz - b.mhz);
+      const spacingPx = items.length > 1
+        ? Math.abs(axis.x(items[1].mhz) - axis.x(items[0].mhz)) : 999;
+      const labelStep = Math.max(1, Math.ceil(34 / Math.max(spacingPx, 1)));
+      items.forEach((it, i) => drawTick(g, axis, plotH, it.mhz, it.label,
+        markerColor(el.color, css("--ink2")), i % labelStep === 0));
+    }
+  }
+}
+function yGrid(g, w, lo, hi, step, y) {
+  g.strokeStyle = css("--grid"); g.fillStyle = css("--ink");
+  g.textAlign = "right";
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    g.beginPath(); g.moveTo(L, y(v)); g.lineTo(w - R, y(v)); g.stroke();
+    g.fillText(v, L - 6, y(v) + 4);
+  }
+}
+/* Panel alternate views (click cycles waterfall -> spectrum ->
+ * occupancy).  Data is the band's latest SSE snapshot, frozen at
+ * its last visit when the patrol is elsewhere; backfill-only
+ * panels fall back to the newest recorded row for the spectrum. */
+const PANEL_VIEWS = ["waterfall", "spectrum", "occupancy"];
+const PANEL_RETURN_MS = 30000;
+function panelSnapshot(st) {
+  if (st.snap) return st.snap;
+  const last = st.hist && [...st.hist].reverse().find(e => e.now);
+  if (!last || !st.src) return null;
+  // Backfill rows carry no avg/max; leave them empty instead of
+  // passing now off as both (the axis then ranges over floor+now).
+  return { freqs: st.src.freqs, now_db: last.now,
+           avg_db: last.now.map(() => null),
+           max_db: last.now.map(() => null), floor_db: last.floor,
+           threshold_db: last.floor.map(v => v === null ? null : v + 8),
+           occupancy: null, channels: st.src.channels,
+           config: st.src.config };
+}
+function drawPanelSpectrum(g, w, h, band, st) {
+  const snap = panelSnapshot(st), plotH = h - 18;
+  if (!snap) return false;
+  // Stable per-panel axis (expand at once, shrink only after
+  // 30 s inside), so it cannot jump with the gain interleave.
+  const axisKey = band + "/" + snap.freqs.length;
+  if (!st.axisState || st.axisState.key !== axisKey)
+    st.axisState = { key: axisKey };
+  const axisRange = ClientConfig.stableAxisRange(
+    st.axisState,
+    [...snap.floor_db, ...snap.now_db, ...snap.max_db], Date.now());
+  if (!axisRange) return false;
+  const { lo, hi } = axisRange;
+  const y = v => plotH - (v - lo) / (hi - lo) * (plotH - 8);
+  // Palette Lower/Higher band (median floor + range) as shading.
+  const floors = snap.floor_db.filter(v => v !== null && isFinite(v))
+    .sort((a, b) => a - b);
+  const range = ClientConfig.rangeFor(band);
+  if (floors.length) {
+    const floorMed = floors[Math.floor(floors.length / 2)];
+    g.fillStyle = css("--grid"); g.globalAlpha = 0.55;
+    const yTop = y(floorMed + range.higher);
+    g.fillRect(L, yTop, w - L - R, y(floorMed + range.lower) - yTop);
+    g.globalAlpha = 1; g.fillStyle = css("--ink");
+    g.textAlign = "left";
+    g.fillText(`表示範囲 +${range.lower}〜+${range.higher} dB` +
+               (range.override ? " (上書き)" : ""), L + 4, yTop + 12);
+  }
+  yGrid(g, w, lo, hi, 10, y);
+  const axis = freqAxis(g, w, plotH, snap.freqs);
+  drawMarkers(g, axis, plotH, snap);
+  const line = (values, color, dash) => {
+    if (!values) return;
+    g.strokeStyle = color; g.lineWidth = dash ? 1 : 1.5;
+    g.setLineDash(dash || []); g.beginPath();
+    let pen = false;
+    values.forEach((v, i) => {
+      if (v === null || !isFinite(v)) { pen = false; return; }
+      g[pen ? "lineTo" : "moveTo"](axis.x(snap.freqs[i]), y(v));
+      pen = true;
+    });
+    g.stroke(); g.setLineDash([]); g.lineWidth = 1;
+  };
+  line(snap.max_db, css("--s3"));
+  line(snap.now_db, css("--s1"));
+  line(snap.avg_db, css("--s2"));
+  line(snap.threshold_db, css("--ink2"), [4, 3]);
+  return true;
+}
+function drawPanelOccupancy(g, w, h, band, st) {
+  const snap = panelSnapshot(st), plotH = h - 18, top = 6;
+  if (!snap || !snap.occupancy) return false;
+  const y = v => plotH - v / 100 * (plotH - top);
+  yGrid(g, w, 0, 100, 25, y);
+  const axis = freqAxis(g, w, plotH, snap.freqs);
+  drawMarkers(g, axis, plotH, snap);
+  // Bar colour follows the palette at each bin's mean level,
+  // through the same Lower/Higher range as the waterfall.
+  const color = ramp(), range = ClientConfig.rangeFor(band);
+  const width = Math.max(1, (w - L - R) / snap.freqs.length - 1);
+  snap.occupancy.forEach((v, i) => {
+    if (v === null || v <= 0) return;
+    const avg = snap.avg_db && snap.avg_db[i];
+    const floor = snap.floor_db && snap.floor_db[i];
+    const rgb = avg !== null && avg !== undefined && floor !== null
+      ? color(ClientConfig.relOf(avg, floor, range))
+      : null;
+    g.fillStyle = rgb ? `rgb(${rgb.join(",")})` : css("--ink2");
+    g.fillRect(axis.x(snap.freqs[i]) - width / 2, y(v * 100),
+               width, plotH - y(v * 100));
+  });
+  g.strokeStyle = css("--axis"); g.beginPath();
+  g.moveTo(L, plotH); g.lineTo(w - R, plotH); g.stroke();
+  return true;
+}
+const clamp01 = v => Math.max(0, Math.min(1, v));
+function hslRgb(h, s, l) {  // h: 0-360, s/l: 0-1
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+  const rgb = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x]
+            : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return rgb.map(v => Math.round((v + m) * 255));
+}
+
+function waterfallRow(mode, nowDb, floorDb, prev, band) {
+  // Palette conversion range (floor-relative Lower/Higher dB):
+  // global default with per-band override, shared by both modes.
+  const range = typeof ClientConfig !== "undefined" &&
+    ClientConfig.rangeFor ? ClientConfig.rangeFor(band)
+    : { lower: 2, higher: 32 };
+  const relOf = (v, floor) => typeof ClientConfig !== "undefined" &&
+    ClientConfig.relOf ? ClientConfig.relOf(v, floor, range)
+    : clamp01((v - floor - 2) / 30);
+  const row = new ImageData(nowDb.length, 1), color = ramp();
+  // Diff palette (amplitude -> hue stops, delta -> luminance
+  // curve) is user-editable via the palette dialog; the default
+  // reproduces the original blue->red hue x luminance mapping:
+  // a static strong signal stays dark, only its onset flashes
+  // bright, and its disappearance drops to near black.
+  const diffCfg = mode === "diff"
+    && typeof ClientConfig !== "undefined"
+    && ClientConfig.diffPalette ? ClientConfig.diffPalette() : null;
+  const diffHueCfg = mode === "diffhue"
+    && typeof ClientConfig !== "undefined"
+    && ClientConfig.diffHuePalette ? ClientConfig.diffHuePalette() : null;
+  nowDb.forEach((v, i) => {
+    let rgb;
+    if (v === null || floorDb[i] === null) rgb = mode !== "level" ? [0, 0, 0] : color(0);
+    else if (mode === "diff") {
+      const rel = relOf(v, floorDb[i]);
+      const p = prev && prev[i] !== null ? prev[i] : v;
+      const d = v - p;  // dB per row
+      if (diffCfg) rgb = ClientConfig.diffColor(rel, d, diffCfg);
+      else {
+        const up = clamp01((d - 2) / 10), down = clamp01((-d - 2) / 10);
+        rgb = hslRgb(240 - 240 * rel, 0.35 + 0.55 * rel, Math.max(0.02, 0.07 + 0.58 * up - 0.05 * down));
+      }
+    } else if (mode === "diffhue") {
+      const rel = relOf(v, floorDb[i]);
+      const p = prev && prev[i] !== null ? prev[i] : v;
+      const d = v - p;
+      if (diffHueCfg) rgb = ClientConfig.diffHueColor(rel, d, diffHueCfg);
+      else {
+        const t = clamp01((Math.abs(d) - 2) / 10);
+        rgb = hslRgb(d < 0 ? 240 - 240 * t : 0,
+                     d === 0 ? 0 : 0.8 * t, 0.03 + 0.55 * rel);
+      }
+    } else rgb = color(relOf(v, floorDb[i]));
+    row.data.set([...rgb, 255], i * 4);
+  });
+  return row;
+}
+// Re-render a waterfall image from its stored raw rows, so switching the
+// display mode (or theme) recolours the accumulated history instead of
+// discarding it.  Entries are {now, floor} or {gap: true} separators.
+function renderWaterfall(image, hist, mode, band) {
+  const g = image.getContext("2d");
+  g.clearRect(0, 0, image.width, image.height);
+  let prev = null;
+  hist.forEach((e, i) => {
+    const y = hist.length - 1 - i;
+    if (e.gap) {
+      g.fillStyle = "#ffffff"; g.fillRect(0, y, image.width, 1);
+      prev = null;
+      return;
+    }
+    g.putImageData(waterfallRow(mode, e.now, e.floor, prev, band), 0, y);
+    prev = e.now;
+  });
+}
+// All-band wall: one frozen waterfall per patrol band; only the band the
+// Logger is currently visiting moves, for its one minute.
+const wallState = {};   // band -> {image, prev, lastSeen, lastPush, src, head, canvas}
+const BAND_LABELS = {
+  "2g4": "Wi-Fi 2.4GHz", "dect": "DECT 1.9GHz", "lte_b40": "LTE B40 2.3GHz",
+  "lte_b41": "LTE B41 2.5GHz", "lte_b1": "LTE B1 DL 2.1GHz",
+  "lte_b1_ul": "LTE B1 UL 1.95GHz", "lte_b3": "LTE B3 DL 1.8GHz",
+  "lte_b3_ul": "LTE B3 UL 1.75GHz", "lte_b8": "LTE B8 DL 900MHz",
+  "lte_b8_ul": "LTE B8 UL 900MHz", "lte_b42": "LTE B42 3.5GHz",
+  "5g": "Wi-Fi 5GHz",
+};
+const bandLabel = band => BAND_LABELS[band] || band;
+// Dashboard layout (order / hidden / size) and palette live in
+// localStorage via ClientConfig; nothing is posted to the server.
+let wallLayout = { v: 1, order: [], hidden: {}, size: {} };
+try {
+  const saved = ClientConfig.cleanWall(
+    JSON.parse(localStorage.getItem(ClientConfig.KEYS.wall)));
+  if (saved) wallLayout = saved;
+} catch {}
+function saveWallLayout() {
+  localStorage.setItem(ClientConfig.KEYS.wall,
+                       JSON.stringify(wallLayout));
+}
+const paletteKey = () =>
+  (localStorage.getItem(ClientConfig.KEYS.palette) || "") +
+  (localStorage.getItem(ClientConfig.KEYS.diffPalette) || "") +
+  (localStorage.getItem(ClientConfig.KEYS.diffHuePalette) || "") +
+  (localStorage.getItem(ClientConfig.KEYS.range) || "");
+function orderedPatrol(patrol) {
+  const known = wallLayout.order.filter(b => patrol.includes(b));
+  return [...known, ...patrol.filter(b => !known.includes(b))];
+}
+function buildBandWall(patrol) {
+  const wall = $("bandWall");
+  const ordered = orderedPatrol(patrol);
+  const visible = ordered.filter(b => !wallLayout.hidden[b]);
+  const key = JSON.stringify([visible, wallLayout.size]);
+  if (wall.dataset.layout === key) { drawHiddenBar(ordered); return; }
+  wall.dataset.layout = key;
+  wall.innerHTML = "";
+  for (const band of visible) {
+    const cell = document.createElement("div");
+    cell.className = "wallCell";
+    const size = wallLayout.size[band];
+    if (size === "wide") cell.style.gridColumn = "span 2";
+    if (size === "full") cell.style.gridColumn = "1 / -1";
+    const headRow = document.createElement("div");
+    headRow.className = "panelHeadRow";
+    const head = document.createElement("span");
+    head.className = "note panelHead";
+    const headTitle = document.createElement("span");
+    headTitle.className = "panelHeadTitle";
+    const headRest = document.createElement("span");
+    head.append(headTitle, headRest);
+    const mk = (label, title, fn) => {
+      const b = document.createElement("button");
+      b.textContent = label; b.title = title; b.onclick = fn;
+      b.style.padding = "0 6px";
+      return b;
+    };
+    const move = dir => () => {
+      const order = orderedPatrol(patrol);
+      const i = order.indexOf(band), j = i + dir;
+      if (j < 0 || j >= order.length) return;
+      [order[i], order[j]] = [order[j], order[i]];
+      wallLayout.order = order;
+      saveWallLayout();
+      wall.dataset.layout = "";
+      buildBandWall(patrol);
+      if (data) drawBandWall();
+    };
+    const cycleSize = () => {
+      const cur = wallLayout.size[band];
+      const next = cur === undefined ? "wide"
+                 : cur === "wide" ? "full" : undefined;
+      if (next) wallLayout.size[band] = next;
+      else delete wallLayout.size[band];
+      saveWallLayout();
+      wall.dataset.layout = "";
+      buildBandWall(patrol);
+      if (data) drawBandWall();
+    };
+    const hide = () => {
+      wallLayout.hidden[band] = true;
+      saveWallLayout();
+      wall.dataset.layout = "";
+      buildBandWall(patrol);
+      if (data) drawBandWall();
+    };
+    const ops = document.createElement("span");
+    ops.className = "panelOps";
+    ops.append(mk("↑", "前へ", move(-1)),
+               mk("↓", "後ろへ", move(1)),
+               mk("サイズ", "通常/大/全幅", cycleSize),
+               mk("範囲", "この帯域のLower/Higher上書き", () =>
+                 ClientConfig.openRangeEditor(
+                   band, bandLabel(band), rerenderWall)),
+               mk("非表示", "このパネルを隠す", hide),
+               (() => {
+                 const b = mk("メインへ",
+                   "指揮権を取ってメイン画面のこの帯域へ",
+                   async e => {
+                     const r = await post({ band, _force: true },
+                                          e.currentTarget);
+                     if (r.accepted) location.href = "/";
+                   });
+                 b.className = "mainBtn";
+                 return b;
+               })());
+    headRow.append(head, ops);
+    const canvas = document.createElement("canvas");
+    const baseH = size === "full" ? 300 : size === "wide" ? 240 : 170;
+    canvas.height = baseH;
+    canvas.style.width = "100%";
+    // Base height is the flex basis and floor; flex-grow stretches
+    // the canvas to the row height when a neighbour is taller.
+    canvas.style.height = baseH + "px";
+    canvas.style.minHeight = baseH + "px";
+    canvas.title = "クリックでウォーターフォール→スペクトラム→占有率と切替" +
+      " (30秒無操作でウォーターフォールに戻る)";
+    canvas.onclick = () => {
+      const st = wallState[band] || (wallState[band] = {});
+      const next = PANEL_VIEWS[
+        (PANEL_VIEWS.indexOf(st.view || "waterfall") + 1) %
+        PANEL_VIEWS.length];
+      st.view = next;
+      clearTimeout(st.viewTimer);
+      if (next !== "waterfall")
+        st.viewTimer = setTimeout(() => {
+          st.view = "waterfall";
+          if (data) drawBandWall();
+        }, PANEL_RETURN_MS);
+      if (data) drawBandWall();
+    };
+    cell.append(headRow, canvas);
+    wall.append(cell);
+    wallState[band] = { ...wallState[band], head, headTitle, headRest, canvas };
+  }
+  drawHiddenBar(ordered);
+}
+function drawHiddenBar(ordered) {
+  const bar = $("hiddenBar");
+  const hidden = ordered.filter(b => wallLayout.hidden[b]);
+  bar.style.display = hidden.length ? "" : "none";
+  bar.innerHTML = "";
+  if (!hidden.length) return;
+  const label = document.createElement("span");
+  label.className = "note"; label.textContent = "非表示中: ";
+  bar.append(label);
+  for (const band of hidden) {
+    const b = document.createElement("button");
+    b.textContent = bandLabel(band) + " を戻す";
+    b.onclick = () => {
+      delete wallLayout.hidden[band];
+      saveWallLayout();
+      $("bandWall").dataset.layout = "";
+      if (data) drawBandWall();
+    };
+    bar.append(b);
+  }
+}
+function pushBandWall(mode) {
+  const patrol = data.config.patrol || [];
+  if (!patrol.length) return;
+  buildBandWall(patrol);
+  const band = data.config.band;
+  if (!patrol.includes(band)) return;
+  const st = wallState[band], now = Date.now();
+  st.snap = { freqs: data.freqs, now_db: data.now_db.slice(),
+    avg_db: data.avg_db.slice(), max_db: data.max_db.slice(),
+    floor_db: data.floor_db.slice(),
+    threshold_db: data.threshold_db.slice(),
+    occupancy: data.occupancy ? data.occupancy.slice() : null,
+    channels: data.channels, config: data.config };
+  if (st.lastPush && now - st.lastPush < 300) return;  // ~200 rows per minute
+  const gap = st.lastSeen && now - st.lastSeen > 10000;
+  st.lastPush = now; st.lastSeen = now;
+  st.src = { config: data.config, channels: data.channels, freqs: data.freqs };
+  if (!st.image || st.image.width !== data.freqs.length) {
+    st.image = document.createElement("canvas");
+    st.image.width = data.freqs.length; st.image.height = WF_ROWS;
+    st.hist = []; st.renderKey = "";
+  }
+  if (gap && st.hist.length) st.hist.push({ gap: true });
+  st.hist.push({ t: Date.now() / 1000, now: data.now_db.slice(), floor: data.floor_db.slice() });
+  while (st.hist.length > WF_ROWS) st.hist.shift();
+  const renderKey = mode + css("--surface") + paletteKey();
+  if (st.renderKey !== renderKey) {
+    st.renderKey = renderKey;
+    renderWaterfall(st.image, st.hist, mode, band);
+  } else {
+    const g = st.image.getContext("2d");
+    const prevEntry = st.hist[st.hist.length - 2];
+    if (gap) {
+      g.drawImage(st.image, 0, 1);
+      g.fillStyle = "#ffffff"; g.fillRect(0, 0, st.image.width, 1);
+    }
+    g.drawImage(st.image, 0, 1);
+    g.putImageData(waterfallRow(mode, data.now_db, data.floor_db,
+                                prevEntry && !prevEntry.gap ? prevEntry.now : null,
+                                band), 0, 0);
+  }
+}
+function drawBandWall() {
+  const patrol = (data.config && data.config.patrol) || [];
+  if (!patrol.length) return;
+  buildBandWall(patrol);
+  for (const band of patrol) {
+    const st = wallState[band];
+    if (!st || !st.canvas) continue;
+    const active = data.config.band === band;
+    const age = st.lastSeen ? Math.round((Date.now() - st.lastSeen) / 1000) : null;
+    const state = active ? "● 観測中"
+      : age === null ? "未観測"
+      : `最終 ${new Date(st.lastSeen).toLocaleTimeString()} (${age < 90 ? age + "秒前" : Math.round(age / 60) + "分前"})`;
+    const range = ClientConfig.rangeFor(band);
+    const view = st.view || "waterfall";
+    const title = bandLabel(band);
+    const rest = ` — ${state}` +
+      (range.override
+        ? ` [範囲 +${range.lower}〜+${range.higher} dB 上書き中]` : "");
+    if (st.headTitle.textContent !== title) st.headTitle.textContent = title;
+    if (st.headRest.textContent !== rest) st.headRest.textContent = rest;
+    const { g, w, h } = setup(st.canvas), plotH = h - 18;
+    if (view !== "waterfall" &&
+        (view === "spectrum" ? drawPanelSpectrum(g, w, h, band, st)
+                             : drawPanelOccupancy(g, w, h, band, st))) {
+      if (!active) {
+        g.fillStyle = css("--ink"); g.textAlign = "right";
+        g.fillText("凍結 (最終観測)", w - R - 2, 12);
+      }
+    } else if (st.image && st.src) {
+      g.imageSmoothingEnabled = false;
+      g.globalAlpha = active ? 1 : 0.75;
+      g.drawImage(st.image, L, 0, w - L - R, plotH);
+      g.globalAlpha = 1;
+      const axis = freqAxis(g, w, plotH, st.src.freqs, true);
+      drawMarkers(g, axis, plotH, st.src);
+    } else {
+      g.fillStyle = css("--ink"); g.textAlign = "center";
+      g.fillText("巡回待ち", w / 2, plotH / 2);
+    }
+  }
+}
+
+$("wfMode").onchange = () => {
+  const mode = $("wfMode").value;
+  for (const [band, st] of Object.entries(wallState)) {
+    if (st.image && st.hist && st.hist.length) {
+      st.renderKey = mode + css("--surface") + paletteKey();
+      renderWaterfall(st.image, st.hist, mode, band);
+    }
+  }
+  if (data) drawBandWall();
+};
+// Respect the same display toggles as the main page instead of
+// always streaming the gain composite.
+const displayCfg = typeof ClientConfig !== "undefined"
+  ? ClientConfig.current().display : {};
+const eventsQuery = "/events?client=" + encodeURIComponent(clientId)
+  + (displayCfg.normalize === false ? "&normalize=0"
+     : displayCfg.composite === false ? "&composite=0" : "");
+new EventSource(eventsQuery).onmessage = event => {
+  const message = JSON.parse(event.data);
+  if (!message.freqs) return;
+  data = message;
+  const c = data.config;
+  lastConfig = c;
+  if (commandTracker) commandTracker.observe(c);
+  /* メインへ buttons stay operable without command but look disabled
+   * while another operator holds it (touching one asks first). */
+  const other = c.command === "operator" && c.controller &&
+    c.controller.id !== clientId;
+  const loggerHeld = c.command === "logger";
+  for (const b of document.querySelectorAll(".mainBtn")) {
+    b.style.opacity = other ? ".55" : loggerHeld ? ".85" : "";
+    b.style.filter = other ? "grayscale(.7)" : "";
+    if (other) {
+      b.setAttribute("aria-disabled", "true");
+      b.title = "指揮権がありません。操作すると取得を確認します";
+    } else {
+      b.removeAttribute("aria-disabled");
+      b.title = loggerHeld
+        ? "Logger巡回中。操作すると指揮権を取って巡回が止まります"
+        : "指揮権を取ってメイン画面のこの帯域へ";
+    }
+  }
+  $("status").textContent = c.command === "logger"
+    ? (c.survey && c.survey.active
+        ? `サーベイ中: ${c.survey.range[0]}–${c.survey.range[1]} MHz (${c.survey.progress[0]}/${c.survey.progress[1]})`
+        : `Logger巡回中: ${bandLabel(c.band)}` + (c.next_band ? ` → 次 ${bandLabel(c.next_band)} (${Math.ceil(c.switch_in)}秒)` : ""))
+    : c.command === "operator" ? `手動保持: ${bandLabel(c.band)} (${c.controller ? c.controller.name : ""})`
+    : bandLabel(c.band);
+  pushBandWall($("wfMode").value);
+  drawBandWall();
+  backfillWall();
+};
+addEventListener("resize", () => { if (data) drawBandWall(); });
+
+// Backfill each panel from the recorded waterfall rows so the wall
+// is not empty on open: last 60 minutes per band, fetched
+// sequentially, composited per 3 s bucket (see Backfill).  Live
+// rows already received win on overlap (entries older than the
+// first live row are prepended).
+let backfillStarted = false;
+async function backfillWall() {
+  if (backfillStarted || typeof Backfill === "undefined") return;
+  const patrol = (data.config && data.config.patrol) || [];
+  if (!patrol.length) return;
+  backfillStarted = true;
+  const note = $("backfillNote");
+  let done = 0;
+  for (const band of patrol) {
+    try {
+      const { entries } = await Backfill.fetchBand(band, 60, 20);
+      const st = wallState[band] || (wallState[band] = {});
+      const live = (st.hist || []).filter(e => e.t);
+      const firstLive = live.length ? live[0].t : Infinity;
+      const past = entries.filter(e => e.t < firstLive - 1);
+      if (past.length) {
+        st.hist = [...past, ...(st.hist || [])].slice(-WF_ROWS);
+        const cells = past.find(e => e.now)?.now.length;
+        if (cells && !st.image) {
+          st.image = document.createElement("canvas");
+          st.image.width = cells; st.image.height = WF_ROWS;
+          const range = { "2g4": [2400, 2483.5], dect: [1893.65, 1906.35],
+            lte_b41: [2496, 2690], lte_b1: [2110, 2170],
+            lte_b1_ul: [1920, 1980], lte_b3: [1805, 1880],
+            lte_b3_ul: [1710, 1785], lte_b8: [925, 960],
+            lte_b8_ul: [880, 915], lte_b42: [3400, 3600] }[band];
+          if (range) {
+            const step = (range[1] - range[0]) / cells;
+            st.src = { config: { band, width_mhz: band === "dect" ? 1.728
+                        : band === "lte_b42" ? 20
+                        : band.startsWith("lte") ? 10 : 20 },
+                       channels: [],
+                       freqs: Array.from({ length: cells },
+                         (_, i) => range[0] + step * (i + 0.5)) };
+          }
+          const last = [...past].reverse().find(e => e.now);
+          if (last && !st.lastSeen) st.lastSeen = last.t * 1000;
+        }
+        if (st.image) {
+          st.renderKey = $("wfMode").value + css("--surface") + paletteKey();
+          renderWaterfall(st.image, st.hist, $("wfMode").value, band);
+        }
+      }
+    } catch { /* live-only fallback */ }
+    done++;
+    note.textContent = `過去60分を読み込み中 (${done}/${patrol.length})`;
+    if (data) drawBandWall();
+  }
+  note.textContent = "過去60分を表示中";
+}
+
+
+// Palette editor (amplitude stops + diff hue/luminance) is shared
+// with the main page via ClientConfig.openPaletteEditor.
+function rerenderWall() {
+  const mode = $("wfMode").value;
+  for (const [band, st] of Object.entries(wallState)) {
+    if (st.image && st.hist && st.hist.length) {
+      st.renderKey = mode + css("--surface") + paletteKey();
+      renderWaterfall(st.image, st.hist, mode, band);
+    }
+  }
+  if (data) drawBandWall();
+}
+$("openPalette").onclick = () =>
+  ClientConfig.openPaletteEditor(rerenderWall);
+$("openClientConfig").onclick = () =>
+  ClientConfig.openDialog(() => location.reload());
+if (typeof ClientConfig !== "undefined")
+  ClientConfig.setupDismissibleNotes();
+$("wfMode").value =
+  ["diff", "diffhue"].includes(localStorage.getItem("ismviz-wf-mode"))
+    ? localStorage.getItem("ismviz-wf-mode") : "level";
+$("wfMode").addEventListener("change", () =>
+  localStorage.setItem("ismviz-wf-mode", $("wfMode").value));
+if (typeof ClientConfig !== "undefined")
+  ClientConfig.applyFromQuery().then(applied => {
+    if (applied) {
+      $("cfgApplied").textContent = "URLの設定を適用しました";
+      setTimeout(() => location.reload(), 600);
+    }
+  });
+
+</script>
+</body>
+</html>

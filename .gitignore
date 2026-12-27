@@ -1,0 +1,19 @@
+__pycache__/
+# Full flash dump of the board: may contain stored credentials. Keep it on disk only.
+backup/
+# Output of the measurement scripts in tools/ (raw data, CSVs, figures); not committed.
+measurements/
+# Default history export directory (next to the default database)
+/history/
+# Continuous recording database (SQLite + WAL sidecars)
+/data/
+*.db
+*.db-wal
+*.db-shm
+.venv/
+*.bak
+.env*
+*.log
+patrol.json
+markers.json
+firmware/**/*.bin

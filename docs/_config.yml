@@ -1,0 +1,12 @@
+title: ESPectra
+description: >-
+  Record how busy the radio spectrum around you is with one ESP32 board and a
+  PC, and view it in a web browser.
+lang: en
+markdown: kramdown
+# No Jekyll theme is used: the page layout is _layouts/default.html.
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default

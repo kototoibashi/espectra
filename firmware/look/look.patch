@@ -1,0 +1,170 @@
+diff --git a/main/common/spectrum.c b/main/common/spectrum.c
+index 6abfbf9..ceec18b 100644
+--- a/main/common/spectrum.c
++++ b/main/common/spectrum.c
+@@ -157,6 +157,144 @@ static size_t pack_spectrum(unsigned n, unsigned log2n, unsigned det, unsigned m
+     return HEADER_BYTES + n + 4;
+ }
+ 
++/* LOOK ms rate n half [dwell]: one packed spectrum per snapshot, never averaged,
++ * so each record is an independent look at the air and the host can count how
++ * often a frequency is busy. With dwell > 1 the snapshot is dwell*n samples
++ * long, cut into dwell FFTs, and each bin carries the strongest of them: more
++ * time is covered for the same bytes, and a look then means "anything seen in
++ * this window".
++ * Block: "LKB1", u32 block, u32 snapshots so far, u8 records, u8 half, u16 0,
++ * records, CRC32. Record: the smallest power code outside DC, then for bins
++ * -half..half six bits each of 1 dB steps above it, little-endian bit stream.
++ * The bins follow the raw samples: on the ESP32, Q is inverted relative to RF,
++ * so the host mirrors them. */
++#define LOOK_HEADER 16u
++#define LOOK_BATCH  8u
++#define LOOK_BINS   511u
++static uint8_t look_codes[LOOK_BINS] SPEC_STORAGE;
++static uint16_t look_at[LOOK_BINS] SPEC_STORAGE;   /* where each sent bin sits in the FFT output */
++static uint32_t look_peak[LOOK_BINS] SPEC_STORAGE; /* strongest power per sent bin in this snapshot */
++
++static void pack_look(uint8_t *record, unsigned half) {
++    unsigned count = 2 * half + 1, lowest = 255;
++    for (unsigned j = 0; j < count; j++) {
++        unsigned code = spectrum_power_code(look_peak[j]);
++        look_codes[j] = code;
++        if ((j + 1 < half || j > half + 1) && code < lowest) lowest = code;
++    }
++    *record++ = lowest;
++    uint32_t bits = 0;
++    unsigned held = 0;
++    for (unsigned j = 0; j < count; j++) {
++        unsigned step = look_codes[j] > lowest ? (look_codes[j] - lowest + 1) / 2 : 0;
++        bits |= (uint32_t)(step > 63 ? 63 : step) << held;
++        for (held += 6; held >= 8; held -= 8, bits >>= 8) *record++ = bits;
++    }
++    if (held) *record = bits;
++}
++
++static bool look_command(const char *line, unsigned frequency_mhz, spectrum_acquire_fn acquire) {
++    unsigned ms, rate, n, half, dwell = 1;
++    char extra;
++    int got = sscanf(line, "LOOK %u %u %u %u %u %c", &ms, &rate, &n, &half, &dwell, &extra);
++    if ((got != 4 && got != 5) || ms > 86400000u || !rate_hz(rate) || (n != 256 && n != 512) || !half ||
++        half >= n / 2 || !dwell || dwell > 16380 / n) {
++        send_text("ERR look_args\n");
++        return true;
++    }
++    spectrum_fft_init();
++    if (!ready) {
++        send_text("ERR spectrum_memory\n");
++        return true;
++    }
++    if (setup_n != n) {
++        for (unsigned j = 0; j < n; j++) window[j] = (int16_t)lrintf(16383.5f * (1 - cosf(2 * M_PI * j / n)));
++        setup_n = n;
++    }
++    const unsigned log2n = n == 256 ? 8 : 9;
++    for (unsigned j = 0; j < 2 * half + 1; j++) {
++        unsigned bin = (j + n - half) & (n - 1), at = 0; /* the FFT output is bit-reversed */
++        for (unsigned b = 0; b < log2n; b++) at |= ((bin >> b) & 1u) << (log2n - 1 - b);
++        look_at[j] = at;
++    }
++    const unsigned record = 1 + ((2 * half + 1) * 6 + 7) / 8;
++    unsigned batch = (sizeof(frame) - LOOK_HEADER - 4) / record;
++    if (batch > LOOK_BATCH) batch = LOOK_BATCH;
++    uint8_t *staging = (uint8_t *)&powers; /* the next block grows here while frame[] is sent */
++    char text[96];
++    snprintf(text, sizeof(text), "LOOK %u %u %u %u\n", n, rate_hz(rate), half, frequency_mhz);
++    if (!send_text(text)) return true;
++    int64_t start = esp_timer_get_time(), yield_at = start;
++    uint32_t blocks = 0, seq = 0, snapshots = 0, looks = 0, status = 0;
++    int64_t acquiring = 0;
++    unsigned held = 0;
++    spectrum_dc_t dc = {0};
++    spectrum_output_t out = {.frames = &blocks, .progress = start};
++    do {
++        if (burst_serial_stop_requested()) break;
++        const uint32_t *words;
++        unsigned elapsed;
++        int64_t asked = esp_timer_get_time();
++        if (!acquire(n * dwell, rate, &words, &elapsed)) {
++            status = 1;
++            break;
++        }
++        acquiring += esp_timer_get_time() - asked;
++        for (unsigned part = 0; part < dwell; part++, words += n) {
++            for (unsigned j = 0; j < n; j++) {
++                int32_t i = ((int32_t)(words[j] << 22) >> 22), q = ((int32_t)(words[j] << 12) >> 22);
++                fft_data[2 * j] = clamp16((i * window[j]) >> 9);
++                fft_data[2 * j + 1] = clamp16((q * window[j]) >> 9);
++            }
++            dsps_fft2r_sc16(fft_data, n);
++            spectrum_dc_apply(&dc, fft_data, n);
++            for (unsigned j = 0; j < 2 * half + 1; j++) {
++                unsigned at = look_at[j];
++                uint32_t power = spectrum_complex_power(fft_data[2 * at], fft_data[2 * at + 1]);
++                if (!part || power > look_peak[j]) look_peak[j] = power;
++            }
++            pump_spectrum(&out);
++        }
++        snapshots++;
++        if (held < batch) pack_look(staging + LOOK_HEADER + held++ * record, half);
++        pump_spectrum(&out);
++        if (out.pending && esp_timer_get_time() - out.progress > 3000000) {
++            status = 7;
++            break;
++        }
++        bool last = ms && esp_timer_get_time() - start >= (int64_t)ms * 1000;
++        if (held && (!out.pending || last)) {
++            if (out.pending) { /* the run is over: finish the previous block first */
++                if (!burst_serial_send(frame + out.sent, out.pending - out.sent)) status = 7;
++                out.pending = out.sent = 0;
++            }
++            size_t size = LOOK_HEADER + held * record;
++            memcpy(frame, "LKB1", 4);
++            put32(4, seq++);
++            put32(8, snapshots);
++            frame[12] = held;
++            frame[13] = half;
++            put16(14, 0);
++            memcpy(frame + LOOK_HEADER, staging + LOOK_HEADER, size - LOOK_HEADER);
++            put32(size, esp_rom_crc32_le(0, frame, size));
++            out.pending = size + 4;
++            out.progress = esp_timer_get_time();
++            looks += held;
++            held = 0;
++            pump_spectrum(&out);
++        }
++        if (esp_timer_get_time() - yield_at >= 100000) {
++            vTaskDelay(1);
++            yield_at = esp_timer_get_time();
++        }
++    } while (!status && (!ms || esp_timer_get_time() - start < (int64_t)ms * 1000));
++    if (out.pending && !burst_serial_send(frame + out.sent, out.pending - out.sent)) status = 7;
++    snprintf(text, sizeof(text), "LOOKEND %u %u %u %" PRIi64 " %" PRIi64 "\n", (unsigned)status,
++             (unsigned)snapshots, (unsigned)looks, esp_timer_get_time() - start, acquiring);
++    send_text(text);
++    return true;
++}
++
+ bool spectrum_command(const char *line, unsigned frequency_mhz, spectrum_acquire_fn acquire) {
+     unsigned dc_mode;
+     char dc_extra;
+@@ -175,6 +313,7 @@ bool spectrum_command(const char *line, unsigned frequency_mhz, spectrum_acquire
+         capabilities();
+         return true;
+     }
++    if (!strncmp(line, "LOOK ", 5)) return look_command(line, frequency_mhz, acquire);
+     if (strncmp(line, "SPEC ", 5)) return false;
+     unsigned ms, stride, units, det, rate, n, stats = 0;
+     char extra;
+diff --git a/main/targets/esp32/receiver.c b/main/targets/esp32/receiver.c
+index 42547bc..4aad4e8 100644
+--- a/main/targets/esp32/receiver.c
++++ b/main/targets/esp32/receiver.c
+@@ -221,7 +221,7 @@ static void command(char *line) {
+     char extra;
+     if (!strcmp(line, "CAPS"))
+         reply(
+-            "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT DCT UARTBAUD RXLIMITS SERIALLEASE TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8\n");
++            "CAPS VERSION GPIO SPEC SPECN SPECCAPS SPECSTAT LOOK LOOKMAX DCT UARTBAUD RXLIMITS SERIALLEASE TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8\n");
+     else if (sscanf(line, "BANDWIDTH %u %c", &n, &extra) == 1 &&
+              (!n || (n >= RX_BANDWIDTH_MIN && n <= RX_BANDWIDTH_MAX))) {
+         rx_filter = rx_bandwidth_dcap(n);

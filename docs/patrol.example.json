@@ -1,0 +1,113 @@
+{
+ "sequence": [
+  {
+   "band": "2g4",
+   "gains": [
+    10,
+    20,
+    30
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "band": "dect",
+   "gains": [
+    15,
+    25,
+    35
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "band": "lte_b41",
+   "gains": [
+    30,
+    40,
+    50
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "band": "lte_b1",
+   "gains": [
+    25,
+    35,
+    45
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "band": "lte_b1_ul",
+   "gains": [
+    30,
+    40,
+    50
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "band": "lte_b3",
+   "gains": [
+    25,
+    35,
+    45
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "band": "lte_b3_ul",
+   "gains": [
+    30,
+    40,
+    50
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "band": "lte_b8",
+   "gains": [
+    40,
+    50,
+    55
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "band": "lte_b8_ul",
+   "gains": [
+    40,
+    50,
+    55
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "band": "lte_b42",
+   "gains": [
+    40,
+    50,
+    55
+   ],
+   "dwell": 60,
+   "interleave": 1.0
+  },
+  {
+   "scan": [
+    900,
+    3600
+   ],
+   "dwell_per_segment": 2.0,
+   "every_minutes": 60,
+   "gain": 40
+  }
+ ]
+}
