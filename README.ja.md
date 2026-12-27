@@ -1,6 +1,6 @@
 # ESPectra
 
-[English](README.md) · [ドキュメント](docs/jp/index.md)
+[English](README.md) · [ドキュメント](https://kototoibashi.github.io/espectra/jp/) · [GitHubリポジトリ](https://github.com/kototoibashi/espectra)
 
 ESPectra は、ESP32 ボード 1 枚と PC で、身の回りの電波の混み具合を記録してブラウザで見るツールである。
 Wi-Fi や Bluetooth が使う 2.4 GHz 帯に加えて、コードレス電話 (DECT) や携帯電話 (LTE) の一部の帯域も受信でき、

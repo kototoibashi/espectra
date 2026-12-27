@@ -1,6 +1,6 @@
 # ESPectra
 
-[日本語](README.ja.md) · [Documentation](docs/index.md)
+[日本語](README.ja.md) · [Documentation](https://kototoibashi.github.io/espectra/) · [GitHub repository](https://github.com/kototoibashi/espectra)
 
 ESP32ボード1枚でWi-Fi・DECT・LTEなどの電波の混み具合を長期記録し、ブラウザで見るツールである。
 どの周波数が、いつ、どれくらい使われているかを数か月単位で残せる。
