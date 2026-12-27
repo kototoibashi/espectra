@@ -17,6 +17,10 @@ Wi-Fi や Bluetooth が使う 2.4 GHz 帯に加えて、コードレス電話 (D
 
 ![2.4 GHz 帯を表示したメイン画面](../images/ui-main.png)
 
+![LTE Band 1 下りのパワースペクトラムと事業者割当](../images/lte-b1-spectrum-markers.svg)
+
+観測地で記録した LTE Band 1 下り (2110-2170 MHz) と日本の事業者割当。2130-2135 MHz の窪みは docomo 割当内の衛星ダイレクト (NTN) 予約帯である。
+
 ## 試す
 
 - [まず試す (ボード不要)](https://github.com/kototoibashi/espectra/blob/master/README.ja.md#まず試す-ボード不要):

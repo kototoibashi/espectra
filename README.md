@@ -2,6 +2,9 @@
 
 [日本語](README.ja.md) · [Documentation](docs/index.md)
 
+ESP32ボード1枚でWi-Fi・DECT・LTEなどの電波の混み具合を長期記録し、ブラウザで見るツールである。
+どの周波数が、いつ、どれくらい使われているかを数か月単位で残せる。
+
 ESPectra turns one ESP32 board and a PC into a logger of how busy the radio
 spectrum around you is, viewed in a web browser. Besides the 2.4 GHz band used
 by Wi-Fi and Bluetooth, it can receive cordless phones (DECT) and some mobile
@@ -36,6 +39,12 @@ bottom:
 ![All-bands waterfall page](docs/images/ui-wall.jpg)
 
 The all-bands page: the recent waterfall of every band side by side.
+
+![LTE Band 1 downlink power spectrum with carrier allocations](docs/images/lte-b1-spectrum-markers.svg)
+
+LTE Band 1 downlink (2110-2170 MHz) recorded at the observation site, with
+Japanese carrier allocations. The notch at 2130-2135 MHz is the satellite-direct
+(NTN) reserve in docomo's allocation.
 
 ## How it works
 
